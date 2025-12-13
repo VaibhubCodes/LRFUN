@@ -1,36 +1,44 @@
-# manhy/ws_auth.py
-
 from urllib.parse import parse_qs
-from channels.middleware import BaseMiddleware
-from channels.db import database_sync_to_async
 
-class JWTAuthMiddleware(BaseMiddleware):
-    async def __call__(self, scope, receive, send):
-        # lazy import (CRITICAL)
+from channels.db import database_sync_to_async
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from django.db import close_old_connections
+
+
+@database_sync_to_async
+def get_user_from_token(token: str):
+    try:
+        # 🔥 LAZY IMPORTS ONLY
         from django.contrib.auth.models import AnonymousUser
 
-        scope["user"] = AnonymousUser()
+        jwt_auth = JWTAuthentication()
+        validated = jwt_auth.get_validated_token(token)
+        return jwt_auth.get_user(validated)
+    except Exception:
+        from django.contrib.auth.models import AnonymousUser
+        return AnonymousUser()
 
-        query_string = scope.get("query_string", b"").decode()
-        query_params = parse_qs(query_string)
 
-        token_list = query_params.get("token")
-        if token_list:
-            user = await self.get_user_from_token(token_list[0])
-            if user:
-                scope["user"] = user
+class JwtAuthMiddleware:
+    def __init__(self, app):
+        self.app = app
 
-        return await super().__call__(scope, receive, send)
+    async def __call__(self, scope, receive, send):
+        close_old_connections()
 
-    @database_sync_to_async
-    def get_user_from_token(self, token):
-        # lazy imports (CRITICAL)
-        from rest_framework_simplejwt.authentication import JWTAuthentication
-        from django.contrib.auth import get_user_model
+        # 🔥 LAZY IMPORT
+        from django.contrib.auth.models import AnonymousUser
 
-        try:
-            validated = JWTAuthentication().get_validated_token(token)
-            user = JWTAuthentication().get_user(validated)
-            return user
-        except Exception:
-            return None
+        qs = parse_qs(scope.get("query_string", b"").decode())
+        token = (qs.get("token", [None])[0] or "").strip()
+
+        if token:
+            scope["user"] = await get_user_from_token(token)
+        else:
+            scope["user"] = AnonymousUser()
+
+        return await self.app(scope, receive, send)
+
+
+def JwtAuthMiddlewareStack(inner):
+    return JwtAuthMiddleware(inner)
