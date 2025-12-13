@@ -54,18 +54,24 @@ def choose_question(room: Room, asker: Player, question: Question):
     if asker.ask_count >= room.question_cap:
         raise ValueError("Your question cap is finished.")
 
-    if question.for_gender != partner.gender or not question.is_active:
-        raise ValueError("Invalid question for this player.")
-
-    already = AskedQuestion.objects.filter(room=room, asker=asker, question=question).exists()
-    if already:
-        raise ValueError("Question already asked (right swipe never repeats).")
-
     partner = get_partner(room, asker)
     if not partner:
         raise ValueError("Partner not found.")
 
+    # ✅ correct gender validation
+    if question.for_gender != partner.gender or not question.is_active:
+        raise ValueError("Invalid question for responder gender.")
+
+    already = AskedQuestion.objects.filter(
+        room=room,
+        asker=asker,
+        question=question
+    ).exists()
+    if already:
+        raise ValueError("Question already asked.")
+
     order = AskedQuestion.objects.filter(room=room).count() + 1
+
     aq = AskedQuestion.objects.create(
         room=room,
         order=order,
@@ -80,6 +86,7 @@ def choose_question(room: Room, asker: Player, question: Question):
 
     room.pending = aq
     room.save(update_fields=["pending"])
+
     return aq
 
 @transaction.atomic
