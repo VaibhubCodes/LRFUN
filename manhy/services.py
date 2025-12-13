@@ -61,11 +61,11 @@ def next_cards_for_player(room: Room, player: Player, limit: int = 10):
     logger.info(f"Next cards for {player.user.display_name} ({player.gender}): {qs.count()} questions")
     return qs
 
-# ------------------------
-# CHOOSE QUESTION
-# ------------------------
 @transaction.atomic
 def choose_question(room: Room, asker: Player, question: Question):
+    """
+    Choose a question for the current player to ask their partner.
+    """
     if room.status != "ACTIVE":
         raise ValueError("Room not active.")
     if room.pending_id:
@@ -75,24 +75,22 @@ def choose_question(room: Room, asker: Player, question: Question):
     if asker.ask_count >= room.question_cap:
         raise ValueError("Your question cap is finished.")
 
+    # ✅ Get partner first
     partner = get_partner(room, asker)
     if not partner:
         raise ValueError("Partner not found.")
 
-    # ✅ Correct gender validation
-    if question.for_gender != asker.gender or not question.is_active:
+    # ✅ Validate question for this partner
+    if question.for_gender != partner.gender or not question.is_active:
         raise ValueError("Invalid question for this player.")
 
-    already = AskedQuestion.objects.filter(
-        room=room,
-        asker=asker,
-        question=question
-    ).exists()
+    # Check if question was already asked
+    already = AskedQuestion.objects.filter(room=room, asker=asker, question=question).exists()
     if already:
-        raise ValueError("Question already asked.")
+        raise ValueError("Question already asked (right swipe never repeats).")
 
+    # Create the AskedQuestion
     order = AskedQuestion.objects.filter(room=room).count() + 1
-
     aq = AskedQuestion.objects.create(
         room=room,
         order=order,
@@ -102,13 +100,13 @@ def choose_question(room: Room, asker: Player, question: Question):
         asked_at=timezone.now(),
     )
 
+    # Update ask count
     asker.ask_count += 1
     asker.save(update_fields=["ask_count"])
 
+    # Set as pending in room
     room.pending = aq
     room.save(update_fields=["pending"])
-
-    logger.info(f"{asker.user.display_name} asked question #{aq.id} to {partner.user.display_name}")
     return aq
 
 # ------------------------
