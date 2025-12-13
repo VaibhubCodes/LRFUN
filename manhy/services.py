@@ -27,19 +27,25 @@ def next_cards_for_player(room: Room, player: Player, limit: int = 10):
     if not partner:
         return Question.objects.none()
 
+    # Already asked questions by this player
     asked_ids = AskedQuestion.objects.filter(
         room=room,
         asker=player
     ).values_list("question_id", flat=True)
 
-    available = Question.objects.filter(
-        is_active=True,
-        for_gender=partner.gender
+    # Determine which questions this player should ask:
+    # Player asks questions **marked with their own gender**
+    qs = (
+        Question.objects.filter(
+            is_active=True,
+            for_gender=player.gender   # ✅ Use player.gender, not partner.gender
+        )
+        .exclude(id__in=asked_ids)
+        .order_by("?")[:limit]
     )
 
-    remaining = available.exclude(id__in=asked_ids)
+    return qs
 
-    return remaining.order_by("?")[:limit]
 
 
 
@@ -57,10 +63,10 @@ def choose_question(room: Room, asker: Player, question: Question):
     partner = get_partner(room, asker)
     if not partner:
         raise ValueError("Partner not found.")
-
-    # ✅ correct gender validation
-    if question.for_gender != partner.gender or not question.is_active:
-        raise ValueError("Invalid question for responder gender.")
+    
+    # Ensure asker is asking the correct gender question
+    if question.for_gender != asker.gender or not question.is_active:
+        raise ValueError("Invalid question for this player.")
 
     already = AskedQuestion.objects.filter(
         room=room,
