@@ -32,7 +32,6 @@ def toss_and_start(room: Room):
 
 
 def next_cards_for_player(room: Room, player: Player, limit: int = 10):
-    # room must be active
     if room.status != "ACTIVE":
         return Question.objects.none()
 
@@ -40,14 +39,12 @@ def next_cards_for_player(room: Room, player: Player, limit: int = 10):
     if not partner:
         return Question.objects.none()
 
-    # fetch already asked questions by this player
     asked_ids = AskedQuestion.objects.filter(
         room=room,
         asker=player
     ).values_list("question_id", flat=True)
 
-    # fetch questions that match *partner.gender*
-    qs = (
+    return (
         Question.objects.filter(
             is_active=True,
             for_gender=partner.gender
@@ -55,8 +52,6 @@ def next_cards_for_player(room: Room, player: Player, limit: int = 10):
         .exclude(id__in=list(asked_ids))
         .order_by("?")[:limit]
     )
-
-    return qs
 
 
 @transaction.atomic
@@ -74,21 +69,14 @@ def choose_question(room: Room, asker: Player, question: Question):
     if not partner:
         raise ValueError("Partner not found.")
 
-    # gender validation
     if question.for_gender != partner.gender or not question.is_active:
         raise ValueError("Invalid question for responder gender.")
 
-    # do not repeat questions
-    already = AskedQuestion.objects.filter(
-        room=room,
-        asker=asker,
-        question=question
-    ).exists()
-
-    if already:
+    if AskedQuestion.objects.filter(
+        room=room, asker=asker, question=question
+    ).exists():
         raise ValueError("Question already asked.")
 
-    # ordering
     order = AskedQuestion.objects.filter(room=room).count() + 1
 
     aq = AskedQuestion.objects.create(
@@ -100,7 +88,6 @@ def choose_question(room: Room, asker: Player, question: Question):
         asked_at=timezone.now(),
     )
 
-    # increment ask count
     asker.ask_count += 1
     asker.save(update_fields=["ask_count"])
 
@@ -120,21 +107,23 @@ def answer_pending(room: Room, responder: Player, answer: str):
 
     aq = room.pending
 
-    # only the correct responder can answer
     if aq.responder_id != responder.id:
         raise ValueError("Not your question to answer.")
 
+    # save answer
     aq.answer = answer
     aq.answered_at = timezone.now()
     aq.save(update_fields=["answer", "answered_at"])
 
-    # turn switches to responder
+    # 🔁 SWITCH TURN FIRST (CRITICAL)
     room.pending = None
     room.current_asker = responder
     room.save(update_fields=["pending", "current_asker"])
 
-    # finish if both reached cap
-    players = list(room.players.all())
+    # 🔄 RELOAD PLAYERS (CRITICAL)
+    players = list(Player.objects.filter(room=room))
+
+    # 🏁 FINISH CHECK
     if all(p.ask_count >= room.question_cap for p in players):
         room.status = "FINISHED"
         room.save(update_fields=["status"])
