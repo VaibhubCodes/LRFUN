@@ -32,15 +32,15 @@ def next_cards_for_player(room: Room, player: Player, limit: int = 10):
         asker=player
     ).values_list("question_id", flat=True)
 
-    qs = (
-        Question.objects.filter(
-            is_active=True,
-            for_gender=partner.gender   # ✅ FIX IS HERE
-        )
-        .exclude(id__in=list(asked_ids))
-        .order_by("?")[:limit]
+    available = Question.objects.filter(
+        is_active=True,
+        for_gender=partner.gender
     )
-    return qs
+
+    remaining = available.exclude(id__in=asked_ids)
+
+    return remaining.order_by("?")[:limit]
+
 
 
 @transaction.atomic
