@@ -23,13 +23,25 @@ def toss_and_start(room: Room):
     return room
 
 def next_cards_for_player(room: Room, player: Player, limit: int = 10):
-    asked_ids = AskedQuestion.objects.filter(room=room, asker=player).values_list("question_id", flat=True)
+    partner = get_partner(room, player)
+    if not partner:
+        return Question.objects.none()
+
+    asked_ids = AskedQuestion.objects.filter(
+        room=room,
+        asker=player
+    ).values_list("question_id", flat=True)
+
     qs = (
-        Question.objects.filter(is_active=True, for_gender=player.gender)
+        Question.objects.filter(
+            is_active=True,
+            for_gender=partner.gender   # ✅ FIX IS HERE
+        )
         .exclude(id__in=list(asked_ids))
         .order_by("?")[:limit]
     )
     return qs
+
 
 @transaction.atomic
 def choose_question(room: Room, asker: Player, question: Question):
@@ -42,7 +54,7 @@ def choose_question(room: Room, asker: Player, question: Question):
     if asker.ask_count >= room.question_cap:
         raise ValueError("Your question cap is finished.")
 
-    if question.for_gender != asker.gender or not question.is_active:
+    if question.for_gender != partner.gender or not question.is_active:
         raise ValueError("Invalid question for this player.")
 
     already = AskedQuestion.objects.filter(room=room, asker=asker, question=question).exists()

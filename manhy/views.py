@@ -1,126 +1,164 @@
-from rest_framework import status, permissions
-from rest_framework.response import Response
-from rest_framework.views import APIView
-from django.shortcuts import get_object_or_404
-from channels.layers import get_channel_layer
-from asgiref.sync import async_to_sync
-
+from django.db import transaction
+from django.utils import timezone
 from .models import Room, Player, Question, AskedQuestion
-from .serializers import RoomSerializer, QuestionSerializer, AskedQuestionSerializer
-from .services import toss_and_start, next_cards_for_player, choose_question, answer_pending
 
-def ws_broadcast(room_code: str, payload: dict):
-    channel_layer = get_channel_layer()
-    async_to_sync(channel_layer.group_send)(
-        f"room_{room_code}",
-        {"type": "room_event", "payload": payload},
+
+# =========================
+# HELPERS
+# =========================
+def get_partner(room: Room, player: Player) -> Player:
+    return room.players.exclude(id=player.id).first()
+
+
+def ensure_room_ready(room: Room):
+    if room.players.count() != 2:
+        raise ValueError("Room needs exactly 2 players to start.")
+
+
+def get_max_questions(room: Room, asker: Player) -> int:
+    """
+    Max questions a player can ask =
+    min(room.question_cap, total active questions for partner gender)
+    """
+    partner = get_partner(room, asker)
+    if not partner:
+        return 0
+
+    total_available = Question.objects.filter(
+        is_active=True,
+        for_gender=partner.gender
+    ).count()
+
+    return min(room.question_cap, total_available)
+
+
+# =========================
+# GAME START
+# =========================
+@transaction.atomic
+def toss_and_start(room: Room):
+    ensure_room_ready(room)
+
+    if room.status != "WAITING":
+        return room
+
+    players = list(room.players.all())
+    starter = players[0] if players[0].id % 2 == 0 else players[1]
+
+    room.current_asker = starter
+    room.status = "ACTIVE"
+    room.save(update_fields=["current_asker", "status"])
+
+    return room
+
+
+# =========================
+# NEXT QUESTION CARDS
+# =========================
+def next_cards_for_player(room: Room, player: Player, limit: int = 10):
+    partner = get_partner(room, player)
+    if not partner:
+        return Question.objects.none()
+
+    asked_ids = AskedQuestion.objects.filter(
+        room=room,
+        asker=player
+    ).values_list("question_id", flat=True)
+
+    return (
+        Question.objects.filter(
+            is_active=True,
+            for_gender=partner.gender
+        )
+        .exclude(id__in=asked_ids)
+        .order_by("?")[:limit]
     )
 
-class CreateRoomView(APIView):
-    def post(self, request):
-        cap = int(request.data.get("question_cap", 10))
-        cap = max(1, min(cap, 100))
 
-        room = Room.objects.create(created_by=request.user, question_cap=cap)
-        Player.objects.create(room=room, user=request.user, gender=request.user.gender)
+# =========================
+# CHOOSE QUESTION
+# =========================
+@transaction.atomic
+def choose_question(room: Room, asker: Player, question: Question):
+    if room.status != "ACTIVE":
+        raise ValueError("Room not active.")
+    if room.pending_id:
+        raise ValueError("Pending question must be answered first.")
+    if room.current_asker_id != asker.id:
+        raise ValueError("Not your turn to ask.")
 
-        return Response(RoomSerializer(room).data)
+    partner = get_partner(room, asker)
+    if not partner:
+        raise ValueError("Partner not found.")
 
-class JoinRoomView(APIView):
-    def post(self, request, code):
-        room = get_object_or_404(Room, code=code)
-        if room.status != "WAITING":
-            return Response({"detail": "Room already started/finished."}, status=400)
+    max_questions = get_max_questions(room, asker)
+    if asker.ask_count >= max_questions:
+        raise ValueError("Your question limit is finished.")
 
-        if room.players.count() >= 2:
-            return Response({"detail": "Room is full."}, status=400)
+    if not question.is_active or question.for_gender != partner.gender:
+        raise ValueError("Invalid question for this player.")
 
-        Player.objects.get_or_create(room=room, user=request.user, defaults={"gender": request.user.gender})
+    already = AskedQuestion.objects.filter(
+        room=room,
+        asker=asker,
+        question=question
+    ).exists()
 
-        room = toss_and_start(room)
+    if already:
+        raise ValueError("Question already asked.")
 
-        payload = {"type": "ROOM_STARTED", "room": RoomSerializer(room).data}
-        ws_broadcast(room.code, payload)
+    order = AskedQuestion.objects.filter(room=room).count() + 1
 
-        return Response(RoomSerializer(room).data)
+    aq = AskedQuestion.objects.create(
+        room=room,
+        order=order,
+        asker=asker,
+        responder=partner,
+        question=question,
+        asked_at=timezone.now(),
+    )
 
-class RoomStateView(APIView):
-    def get(self, request, code):
-        room = get_object_or_404(Room, code=code)
-        return Response(RoomSerializer(room).data)
+    asker.ask_count += 1
+    asker.save(update_fields=["ask_count"])
 
-class NextQuestionsView(APIView):
-    def get(self, request, code):
-        room = get_object_or_404(Room, code=code)
-        player = get_object_or_404(Player, room=room, user=request.user)
+    room.pending = aq
+    room.save(update_fields=["pending"])
 
-        if room.status != "ACTIVE":
-            return Response({"detail": "Room not active."}, status=400)
-        if room.pending_id:
-            return Response({"detail": "Pending question exists."}, status=400)
-        if room.current_asker_id != player.id:
-            return Response({"detail": "Not your ask turn."}, status=403)
-        if player.ask_count >= room.question_cap:
-            return Response({"detail": "Your cap finished."}, status=400)
+    return aq
 
-        cards = next_cards_for_player(room, player, limit=int(request.query_params.get("limit", 10)))
-        return Response(QuestionSerializer(cards, many=True).data)
 
-class ChooseQuestionView(APIView):
-    def post(self, request, code):
-        room = get_object_or_404(Room, code=code)
-        asker = get_object_or_404(Player, room=room, user=request.user)
+# =========================
+# ANSWER QUESTION
+# =========================
+@transaction.atomic
+def answer_pending(room: Room, responder: Player, answer: str):
+    if room.status != "ACTIVE":
+        raise ValueError("Room not active.")
+    if not room.pending:
+        raise ValueError("No pending question.")
 
-        question_id = request.data.get("question_id")
-        question = get_object_or_404(Question, id=question_id)
+    aq = room.pending
 
-        try:
-            aq = choose_question(room, asker, question)
-        except ValueError as e:
-            return Response({"detail": str(e)}, status=400)
+    if aq.responder_id != responder.id:
+        raise ValueError("Not your question to answer.")
 
-        payload = {
-            "type": "QUESTION_FLASH",
-            "asked": AskedQuestionSerializer(aq).data,
-            "room": {"code": room.code, "pending_id": aq.id},
-        }
-        ws_broadcast(room.code, payload)
+    aq.answer = answer
+    aq.answered_at = timezone.now()
+    aq.save(update_fields=["answer", "answered_at"])
 
-        return Response(AskedQuestionSerializer(aq).data, status=201)
+    room.pending = None
+    room.current_asker = responder
+    room.save(update_fields=["pending", "current_asker"])
 
-class AnswerView(APIView):
-    def post(self, request, code):
-        room = get_object_or_404(Room, code=code)
-        responder = get_object_or_404(Player, room=room, user=request.user)
+    # =========================
+    # FINISH CHECK (CORRECT)
+    # =========================
+    players = list(room.players.all())
+    if all(
+        p.ask_count >= get_max_questions(room, p)
+        for p in players
+    ):
+        room.status = "FINISHED"
+        room.save(update_fields=["status"])
 
-        answer = request.data.get("answer")
-        valid = {"MAYBE", "NO", "YES", "HELL_YES"}
-        if answer not in valid:
-            return Response({"detail": "Invalid answer."}, status=400)
-
-        try:
-            aq = answer_pending(room, responder, answer)
-        except ValueError as e:
-            return Response({"detail": str(e)}, status=400)
-
-        room.refresh_from_db()
-
-        payload = {
-            "type": "ANSWER_RECORDED",
-            "asked": AskedQuestionSerializer(aq).data,
-            "room": RoomSerializer(room).data,
-        }
-        ws_broadcast(room.code, payload)
-
-        return Response(AskedQuestionSerializer(aq).data)
-
-class ResultsView(APIView):
-    def get(self, request, code):
-        room = get_object_or_404(Room, code=code)
-        asked = AskedQuestion.objects.filter(room=room).order_by("order")
-        return Response(
-            {
-                "room": RoomSerializer(room).data,
-                "results": AskedQuestionSerializer(asked, many=True).data,
-            }
-        )
+    return aq
