@@ -1,3 +1,6 @@
+# =========================
+# ✅ UPDATED: manhy/models.py
+# =========================
 import random
 import string
 from django.db import models
@@ -9,9 +12,11 @@ def generate_room_code(length=6):
     return "".join(random.choice(alphabet) for _ in range(length))
 
 class Question(models.Model):
+    # ✅ Added "A" = Any
     FOR_GENDER = (
         ("M", "Male"),
         ("F", "Female"),
+        ("A", "Any"),
     )
     text = models.TextField()
     for_gender = models.CharField(max_length=1, choices=FOR_GENDER)
@@ -45,7 +50,6 @@ class Player(models.Model):
     room = models.ForeignKey(Room, on_delete=models.CASCADE, related_name="players")
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="manhy_players")
 
-    # snapshot gender for the game
     gender = models.CharField(max_length=1, choices=(("M","Male"),("F","Female")))
     ask_count = models.PositiveIntegerField(default=0)
     joined_at = models.DateTimeField(auto_now_add=True)
