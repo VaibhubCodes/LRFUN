@@ -1,6 +1,4 @@
-# =========================
-# ✅ UPDATED: manhy/models.py
-# =========================
+# manhy/models.py
 import random
 import string
 from django.db import models
@@ -12,11 +10,10 @@ def generate_room_code(length=6):
     return "".join(random.choice(alphabet) for _ in range(length))
 
 class Question(models.Model):
-    # ✅ Added "A" = Any
     FOR_GENDER = (
         ("M", "Male"),
         ("F", "Female"),
-        ("A", "Any"),
+        ("A", "Any"),  # ✅ NEW
     )
     text = models.TextField()
     for_gender = models.CharField(max_length=1, choices=FOR_GENDER)
@@ -37,7 +34,6 @@ class Room(models.Model):
     question_cap = models.PositiveIntegerField(default=10)
 
     status = models.CharField(max_length=10, choices=STATUS, default="WAITING")
-
     current_asker = models.ForeignKey("Player", on_delete=models.SET_NULL, null=True, blank=True, related_name="turn_rooms")
     pending = models.OneToOneField("AskedQuestion", on_delete=models.SET_NULL, null=True, blank=True, related_name="pending_in_room")
 
@@ -49,7 +45,6 @@ class Room(models.Model):
 class Player(models.Model):
     room = models.ForeignKey(Room, on_delete=models.CASCADE, related_name="players")
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="manhy_players")
-
     gender = models.CharField(max_length=1, choices=(("M","Male"),("F","Female")))
     ask_count = models.PositiveIntegerField(default=0)
     joined_at = models.DateTimeField(auto_now_add=True)
