@@ -42,7 +42,7 @@ class JoinRoomView(APIView):
 class RoomStateView(APIView):
     def get(self, request, code):
         room = get_object_or_404(Room, code=code)
-        return Response(RoomStateSerializer(room).data)
+        return Response(RoomSerializer(room).data)
 
 
 class NextQuestionsView(APIView):
@@ -78,24 +78,14 @@ class ChooseQuestionView(APIView):
 
         room.refresh_from_db()
 
-        # ✅ Return room state in response for API-only clients
         return Response(
-            {"asked": AskedQuestionSerializer(aq).data, "room": RoomStateSerializer(room).data},
+            {
+                "asked": AskedQuestionSerializer(aq).data,
+                "room": RoomSerializer(room).data,  # ✅ includes pending.question/responder
+            },
             status=201,
         )
 
-
-# =========================
-# ✅ FIX: AnswerView returns NEXT CARDS for the responder (who becomes next asker)
-# manhy/views.py
-# =========================
-from rest_framework.response import Response
-from rest_framework.views import APIView
-from django.shortcuts import get_object_or_404
-
-from .models import Room, Player, Question, AskedQuestion
-from .serializers import RoomSerializer, RoomStateSerializer, QuestionSerializer, AskedQuestionSerializer
-from .services import toss_and_start, next_cards_for_player, choose_question, answer_pending
 
 
 class AnswerView(APIView):
@@ -115,7 +105,7 @@ class AnswerView(APIView):
 
         room.refresh_from_db()
 
-        # ✅ After answering, responder becomes the next asker (if still ACTIVE)
+        # ✅ seed next cards for responder (now asker)
         cards = []
         if (
             room.status == "ACTIVE"
@@ -130,11 +120,10 @@ class AnswerView(APIView):
         return Response(
             {
                 "asked": AskedQuestionSerializer(aq).data,
-                "room": RoomStateSerializer(room).data,
-                "cards": cards,  # ✅ IMPORTANT
+                "room": RoomSerializer(room).data,  # ✅ includes current_asker + pending(null)
+                "cards": cards,
             }
         )
-
 
 class ResultsView(APIView):
     def get(self, request, code):
