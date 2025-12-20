@@ -85,6 +85,19 @@ class ChooseQuestionView(APIView):
         )
 
 
+# =========================
+# ✅ FIX: AnswerView returns NEXT CARDS for the responder (who becomes next asker)
+# manhy/views.py
+# =========================
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from django.shortcuts import get_object_or_404
+
+from .models import Room, Player, Question, AskedQuestion
+from .serializers import RoomSerializer, RoomStateSerializer, QuestionSerializer, AskedQuestionSerializer
+from .services import toss_and_start, next_cards_for_player, choose_question, answer_pending
+
+
 class AnswerView(APIView):
     def post(self, request, code):
         room = get_object_or_404(Room, code=code)
@@ -102,8 +115,25 @@ class AnswerView(APIView):
 
         room.refresh_from_db()
 
-        # ✅ Return room state in response for API-only clients
-        return Response({"asked": AskedQuestionSerializer(aq).data, "room": RoomStateSerializer(room).data})
+        # ✅ After answering, responder becomes the next asker (if still ACTIVE)
+        cards = []
+        if (
+            room.status == "ACTIVE"
+            and room.pending_id is None
+            and room.current_asker_id == responder.id
+            and responder.ask_count < room.question_cap
+        ):
+            limit = int(request.query_params.get("limit", 12))
+            qs = next_cards_for_player(room, responder, limit=limit)
+            cards = QuestionSerializer(qs, many=True).data
+
+        return Response(
+            {
+                "asked": AskedQuestionSerializer(aq).data,
+                "room": RoomStateSerializer(room).data,
+                "cards": cards,  # ✅ IMPORTANT
+            }
+        )
 
 
 class ResultsView(APIView):
