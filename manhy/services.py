@@ -1,3 +1,7 @@
+# =========================
+# ✅ UPDATED
+# manhy/services.py
+# =========================
 from django.db import transaction
 from django.utils import timezone
 from .models import Room, Player, Question, AskedQuestion
@@ -15,43 +19,32 @@ def ensure_room_ready(room: Room):
 @transaction.atomic
 def toss_and_start(room: Room):
     ensure_room_ready(room)
-
     if room.status != "WAITING":
         return room
 
     players = list(room.players.all())
-
-    # stable pseudo-random toss
-    starter = players[0] if players[0].id % 2 == 0 else players[1]
-
+    starter = players[0] if players[0].id % 2 == 0 else players[1]  # stable pseudo-random
     room.current_asker = starter
     room.status = "ACTIVE"
     room.save(update_fields=["current_asker", "status"])
-
     return room
 
 
 def next_cards_for_player(room: Room, player: Player, limit: int = 10):
-    if room.status != "ACTIVE":
-        return Question.objects.none()
-
     partner = get_partner(room, player)
     if not partner:
         return Question.objects.none()
 
-    asked_ids = AskedQuestion.objects.filter(
-        room=room,
-        asker=player
-    ).values_list("question_id", flat=True)
+    asked_ids = AskedQuestion.objects.filter(room=room, asker=player).values_list(
+        "question_id", flat=True
+    )
 
-    return (
-        Question.objects.filter(
-            is_active=True,
-            for_gender=partner.gender
-        )
+    qs = (
+        Question.objects.filter(is_active=True, for_gender=partner.gender)
         .exclude(id__in=list(asked_ids))
         .order_by("?")[:limit]
     )
+    return qs
 
 
 @transaction.atomic
@@ -69,16 +62,16 @@ def choose_question(room: Room, asker: Player, question: Question):
     if not partner:
         raise ValueError("Partner not found.")
 
-    if question.for_gender != partner.gender or not question.is_active:
-        raise ValueError("Invalid question for responder gender.")
+    if not question.is_active:
+        raise ValueError("Inactive question.")
+    if question.for_gender != partner.gender:
+        raise ValueError("Invalid question for this player.")
 
-    if AskedQuestion.objects.filter(
-        room=room, asker=asker, question=question
-    ).exists():
-        raise ValueError("Question already asked.")
+    already = AskedQuestion.objects.filter(room=room, asker=asker, question=question).exists()
+    if already:
+        raise ValueError("Question already asked (right swipe never repeats).")
 
     order = AskedQuestion.objects.filter(room=room).count() + 1
-
     aq = AskedQuestion.objects.create(
         room=room,
         order=order,
@@ -93,7 +86,6 @@ def choose_question(room: Room, asker: Player, question: Question):
 
     room.pending = aq
     room.save(update_fields=["pending"])
-
     return aq
 
 
@@ -101,29 +93,24 @@ def choose_question(room: Room, asker: Player, question: Question):
 def answer_pending(room: Room, responder: Player, answer: str):
     if room.status != "ACTIVE":
         raise ValueError("Room not active.")
-
     if not room.pending:
         raise ValueError("No pending question.")
 
     aq = room.pending
-
     if aq.responder_id != responder.id:
         raise ValueError("Not your question to answer.")
 
-    # save answer
     aq.answer = answer
     aq.answered_at = timezone.now()
     aq.save(update_fields=["answer", "answered_at"])
 
-    # 🔁 SWITCH TURN FIRST (CRITICAL)
+    # ✅ Turn switches here: responder becomes next asker
     room.pending = None
     room.current_asker = responder
     room.save(update_fields=["pending", "current_asker"])
 
-    # 🔄 RELOAD PLAYERS (CRITICAL)
-    players = list(Player.objects.filter(room=room))
-
-    # 🏁 FINISH CHECK
+    # finish?
+    players = list(room.players.all())
     if all(p.ask_count >= room.question_cap for p in players):
         room.status = "FINISHED"
         room.save(update_fields=["status"])
