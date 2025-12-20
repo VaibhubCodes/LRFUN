@@ -34,12 +34,26 @@ class AskedQuestionSerializer(serializers.ModelSerializer):
 class RoomSerializer(serializers.ModelSerializer):
     players = PlayerSerializer(many=True, read_only=True)
 
-    current_asker_id = serializers.IntegerField(source="current_asker.id", read_only=True)
-    pending_id = serializers.IntegerField(source="pending.id", read_only=True)
+    current_asker_id = serializers.IntegerField(source="current_asker.id", read_only=True, allow_null=True)
+    pending_id = serializers.IntegerField(source="pending.id", read_only=True, allow_null=True)
+
+    # ✅ IMPORTANT: nested objects for API-only UI
+    current_asker = PlayerSerializer(read_only=True)
+    pending = AskedQuestionSerializer(read_only=True)
 
     class Meta:
         model = Room
-        fields = ["id", "code", "question_cap", "status", "players", "current_asker_id", "pending_id"]
+        fields = [
+            "id",
+            "code",
+            "question_cap",
+            "status",
+            "players",
+            "current_asker_id",
+            "pending_id",
+            "current_asker",
+            "pending",
+        ]
 
 
 # ✅ State serializer includes pending question details (so frontend can be API-only)
