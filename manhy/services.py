@@ -1,6 +1,4 @@
-# =========================
-# ✅ UPDATED: manhy/services.py
-# =========================
+# manhy/services.py
 from django.db import transaction
 from django.utils import timezone
 from .models import Room, Player, Question, AskedQuestion
@@ -25,20 +23,25 @@ def toss_and_start(room: Room):
     room.save(update_fields=["current_asker", "status"])
     return room
 
+def _base_pool(room: Room, player: Player):
+    asked_ids = AskedQuestion.objects.filter(room=room, asker=player).values_list("question_id", flat=True)
+    return Question.objects.filter(is_active=True).exclude(id__in=list(asked_ids))
+
 def next_cards_for_player(room: Room, player: Player, limit: int = 10):
     partner = get_partner(room, player)
     if not partner:
         return Question.objects.none()
 
-    asked_ids = AskedQuestion.objects.filter(room=room, asker=player).values_list("question_id", flat=True)
+    base = _base_pool(room, player)
 
-    # ✅ KEY FIX: allow partner.gender OR 'A' (Any)
-    qs = (
-        Question.objects.filter(is_active=True, for_gender__in=[partner.gender, "A"])
-        .exclude(id__in=list(asked_ids))
-        .order_by("?")[:limit]
-    )
-    return qs
+    # ✅ strict pool: questions meant for partner gender OR Any
+    strict = base.filter(for_gender__in=[partner.gender, "A"])
+
+    # ✅ IMPORTANT FALLBACK:
+    # if strict has ZERO, return ANY active questions (excluding already asked by this asker)
+    pool = strict if strict.exists() else base
+
+    return pool.order_by("?")[:limit]
 
 @transaction.atomic
 def choose_question(room: Room, asker: Player, question: Question):
@@ -54,17 +57,20 @@ def choose_question(room: Room, asker: Player, question: Question):
     partner = get_partner(room, asker)
     if not partner:
         raise ValueError("Partner not found.")
-
     if not question.is_active:
         raise ValueError("Inactive question.")
 
-    # ✅ KEY FIX: allow partner.gender OR 'A'
-    if question.for_gender not in (partner.gender, "A"):
-        raise ValueError("Invalid question for this player.")
+    base = _base_pool(room, asker)
+    if not base.filter(id=question.id).exists():
+        raise ValueError("Question already asked (or unavailable).")
 
-    already = AskedQuestion.objects.filter(room=room, asker=asker, question=question).exists()
-    if already:
-        raise ValueError("Question already asked.")
+    strict = base.filter(for_gender__in=[partner.gender, "A"])
+    strict_mode = strict.exists()
+
+    # ✅ If strict_mode has options, enforce them.
+    # If not, accept any question from base (fallback mode).
+    if strict_mode and question.for_gender not in (partner.gender, "A"):
+        raise ValueError("Invalid question for this player (gender mismatch).")
 
     order = AskedQuestion.objects.filter(room=room).count() + 1
     aq = AskedQuestion.objects.create(
@@ -98,6 +104,7 @@ def answer_pending(room: Room, responder: Player, answer: str):
     aq.answered_at = timezone.now()
     aq.save(update_fields=["answer", "answered_at"])
 
+    # ✅ responder becomes next asker
     room.pending = None
     room.current_asker = responder
     room.save(update_fields=["pending", "current_asker"])
